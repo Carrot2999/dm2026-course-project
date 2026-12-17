@@ -1,0 +1,918 @@
+% !TeX program = pdflatex
+% !TeX encoding = UTF-8
+% 编译：./build-course-report.sh（或按 README 中的 pdflatex + bibtex 流程）
+\documentclass[sigconf,nonacm,screen]{acmart}
+\usepackage{styles/course-report}
+\usepackage{multirow}
+
+% ===== 题目、作者姓名及单位 =====
+\title[数据挖掘导论课程报告]{数据挖掘导论课程报告：\\聚类、异常检测与时间序列预测实践}
+\author{秦鹤桐}
+\affiliation{%
+  \institution{24182623}
+  \city{北京学院}
+}
+\author{朱宇辰}
+\affiliation{%
+  \institution{24182621}
+  \city{北京学院}
+}
+\author{郝瀚东}
+\affiliation{%
+  \institution{24182622}
+  \city{北京学院}
+}
+\renewcommand{\shortauthors}{秦鹤桐、朱宇辰、郝瀚东}
+
+% acmart 默认要求每处 affiliation 写 \country；本模板作者区只显示学号与院系，
+% 因此关闭该校验（不影响其他排版）。
+\makeatletter
+\def\@ACM@checkaffil{}%
+\makeatother
+
+\begin{document}
+
+\begin{abstract}
+本报告完成数据挖掘导论课程大作业的四个必做任务与拓展一。任务一对 6 类共 600 张图像做无监督聚类：
+以 ImageNet 预训练 ResNet18 的全局平均池化特征为基础，在 64 维主成分子空间上比较 K-Means、
+高斯混合、Ward 层次聚类与谱聚类，最优划分的调整兰德指数 ARI 为 1.000、轮廓系数为 0.910，
+并给出白化消融与 5 次子采样稳定性检验。任务二在 hazelnut 与 zipper 两个类别上做图像异常检测，
+仅用正常样本训练马氏距离、kNN、单类 SVM、PCA 重构与 PatchCore 式局部记忆库五种模型，
+宏平均 AUROC 最高为 0.963，且与使用异常标签的有监督上界（0.978）仅差 1.5 个百分点；
+异常热力图能够定位缺陷区域。任务三用过去 2 小时 21 维气象观测预测下一时刻 CO$_2$ 浓度，
+经哨兵值清洗、时间重采样与滑动窗口切分后比较 8 种回归模型，
+最优模型在测试集上的 RMSE 为 3.33 ppm、$R^2$ 为 0.980，并分析了树模型外推失败与增量目标的作用。
+任务四在训练集只含正常样本的条件下判断甲状腺疾病，Isolation Forest 取得 AUROC 0.981、
+平均精度 0.821，在 5\% 假阳性率下召回率为 0.936。拓展一比较图像与表格两种模态异常检测的异同，
+提出“模态编码器 + 共享正常性头”的统一框架，并在跨类别、跨模态迁移实验中验证其可用性与性能代价。
+
+\noindent\textbf{关键词}\quad 数据挖掘；聚类；异常检测；时间序列预测；单类分类；跨模态学习
+
+\par\medskip
+{\normalfont\zihao{5}\noindent\textbf{Abstract}\quad
+This report presents the course project of Introduction to Data Mining, covering four required
+tasks and one extension. Task~1 performs unsupervised clustering on 600 images of six categories
+using ImageNet-pretrained ResNet18 global features; K-Means, Gaussian mixture, Ward agglomerative
+clustering and spectral clustering are compared in a 64-dimensional PCA subspace, and the best
+partition reaches ARI~1.000 with a silhouette coefficient of 0.910. Task~2 addresses image anomaly
+detection on hazelnut and zipper with five normal-only models, attaining a macro AUROC of 0.963,
+close to the supervised upper bound of 0.978, while anomaly heatmaps localize defects. Task~3
+forecasts the next CO$_2$ concentration from the past two hours of 21 meteorological variables;
+after sentinel-value cleaning, temporal resampling and sliding-window construction, eight regressors
+are compared, and the best model achieves an RMSE of 3.33 ppm and $R^2$ of 0.980. Task~4 detects
+thyroid disease from normal-only training data, where Isolation Forest reaches AUROC 0.981 and
+average precision 0.821. The extension analyses the similarities and differences between image and
+tabular anomaly detection and proposes a unified framework with modality-specific encoders and a
+shared normality head.
+\par\noindent\raggedright\textbf{Key words}\quad data mining; clustering; anomaly detection;
+time-series forecasting; one-class classification; cross-modal learning\par}
+\end{abstract}
+
+\maketitle
+
+\section{引言}
+\label{sec:intro}
+\subsection{任务背景与目标}
+\label{sec:sub11}
+聚类、异常检测与回归预测是数据挖掘中最基本的三类问题：聚类在无标签条件下发现数据的内在分组结构；
+异常检测识别显著偏离正常模式的少数样本\cite{chandola2009}；回归预测则对有顺序或依赖关系的目标建模。
+本课程大作业以四个真实数据集为载体，要求分别完成图像无监督聚类、图像异常检测、气象时间序列预测
+与无监督疾病判断，并在两选一的拓展任务中讨论跨模态异常检测的统一性。
+
+四个任务在数据形态、标签条件和评价口径上差异明显，但共享一条方法论主线：
+先用与任务匹配的表示（预训练卷积特征、标准化数值特征或滑动窗口）把原始数据映射到合适的空间，
+再在该空间中构造“紧凑—分离”或“正常—偏离”的统计判据，最后用与任务匹配的指标评估。
+本报告的目标是给出每个任务完整的建模链条，并用消融、对照与上界实验说明各个设计选择的作用，
+而不是单纯追求单一指标的数值。
+
+\subsection{数据集与实验环境}
+\label{sec:sub12}
+四个任务的数据概况如表\ref{tab:datasets}所示。图像数据均为 1024$\times$1024 的 RGB 图像，
+类别体系与工业表面检测数据集 MVTec AD\cite{bergmann2019} 一致；气象数据为德国某气象站半年内每 10 分钟一次的 21 维观测；
+甲状腺数据为脱敏后的 6 维数值特征，训练集只含正常样本。
+
+\begin{table}[tbp]
+  \caption{四个必做任务的数据概况}
+  \label{tab:datasets}
+  \centering
+  \setlength{\tabcolsep}{3pt}
+  \begin{tabular}{llll}
+    \toprule
+    任务 & 数据 & 规模 & 标签条件 \\
+    \midrule
+    一 & Cluster & 600 张，6 类$\times$100 & 无 \\
+    二 & Image AD & 2$\times$250 训练，约 100 测试 & 训练含异常 \\
+    三 & Weather & 26\,200 条$\times$21 维 & 连续目标 \\
+    四 & Thyroid & 1\,839 训练/1\,933 测试 & 训练仅正常 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+全部实验在 CPU 环境完成：Intel Core i9-14900HX（24 核 32 线程）、31.6 GB 内存、
+Windows 11、Python 3.7、PyTorch 1.13.1（CPU 版）、torchvision 0.14.1、
+scikit-learn 0.19.2、NumPy 1.21.6、pandas 0.23.4。深度特征提取与神经网络训练均固定随机种子，
+聚类部分另外做了 5 次随机子采样以检验稳定性。由于 CPU 环境下训练深度模型代价较高，
+本报告统一采用“预训练特征 + 轻量统计模型”的路线：把有限算力集中在表示学习上，
+使每个任务都能在数分钟内完成一次完整实验，便于做多组对照。
+
+\subsection{报告组织结构}
+\label{sec:sub13}
+第\ref{sec:task1}节至第\ref{sec:task4}节依次对应四个必做任务，每节按“问题描述与定义—数据处理与特征表示—
+方法设计—实验结果分析”四部分组织；第\ref{sec:extension}节给出拓展一的模态对比、
+统一框架设计与迁移实验；第\ref{sec:conclusion}节总结全文并讨论局限。
+
+\section{任务一：图像无监督聚类}
+\label{sec:task1}
+\subsection{问题描述与定义}
+\label{sec:task1-problem}
+给定 $n$ 张无标签图像的特征表示 $\{\vect{x}_i\}_{i=1}^{n}\subset\mathbb{R}^{d}$，
+聚类要求把它划分为 $K$ 个互不相交的簇 $\{C_1,\dots,C_K\}$，使簇内样本尽可能相似、簇间尽可能不同。
+以 K-Means 为例，其优化目标为
+\begin{equation}
+  \min_{\{C_k\},\{\vect{\mu}_k\}}\ \sum_{k=1}^{K}\sum_{\vect{x}_i\in C_k}
+  \lVert \vect{x}_i-\vect{\mu}_k\rVert_2^2 ,
+  \label{eq:kmeans}
+\end{equation}
+其中 $\vect{\mu}_k$ 为第 $k$ 个簇的均值。由于本任务没有训练集与测试集之分，
+评价需要同时使用外部指标（与真实类别比较）和内部指标（只用特征与划分）。
+
+外部指标采用调整兰德指数 ARI、归一化互信息 NMI 与聚类准确率 ACC。
+ACC 需要先在簇编号与类别编号之间求最优匹配：
+\begin{equation}
+  \mathrm{ACC}=\frac{1}{n}\max_{\pi}\sum_{i=1}^{n}
+  \mathbb{I}\bigl\{\pi(\hat{y}_i)=y_i\bigr\},
+  \label{eq:acc}
+\end{equation}
+其中 $\pi$ 为簇标签到类标签的双射，可用匈牙利算法在 $O(K^3)$ 时间内求得。
+内部指标采用轮廓系数：对样本 $i$，记 $a(i)$ 为其到同簇其他样本的平均距离、
+$b(i)$ 为其到最近异簇样本的平均距离，则
+\begin{equation}
+  s(i)=\frac{b(i)-a(i)}{\max\{a(i),b(i)\}},\qquad
+  \mathrm{Sil}=\frac{1}{n}\sum_{i=1}^{n}s(i).
+  \label{eq:sil}
+\end{equation}
+$s(i)$ 越接近 1 说明簇结构越清晰。ARI 与 NMI 见文献\cite{hubert1985}，轮廓系数见文献\cite{rousseeuw1987}。
+
+\subsection{图像特征表示}
+\label{sec:task1-feature}
+聚类效果高度依赖特征空间。为说明表示的作用，本报告比较四类特征：
+\begin{enumerate}
+  \item \textbf{原始像素}：把图像缩放为 $48\times48$ 的 RGB 图并展平为 6\,912 维向量；
+  \item \textbf{颜色统计}：在 HSV 空间取每通道 12 个区间的直方图，并叠加 $3\times3$ 空间网格的平均颜色，共 63 维；
+  \item \textbf{HOG}：在 $128\times128$ 灰度图上按 $16\times16$ 单元、9 个方向统计梯度直方图，
+    经 $2\times2$ 块 L2-Hys 归一化后得到 1\,764 维；
+  \item \textbf{深度特征}：ImageNet 预训练 ResNet18\cite{he2016} 去掉全连接层后的全局平均池化输出，512 维。
+\end{enumerate}
+
+深度特征由下式给出：
+\begin{equation}
+  \vect{f}=\frac{1}{H W}\sum_{h=1}^{H}\sum_{w=1}^{W}
+  \mathrm{Conv}_{5}(\vect{X})_{:,:,h,w}\in\mathbb{R}^{512},
+  \label{eq:gap}
+\end{equation}
+其中 $\vect{X}$ 为输入图像，$\mathrm{Conv}_5$ 表示最后一个卷积阶段（含残差块）的输出。
+随后做 L2 归一化 $\vect{f}\leftarrow\vect{f}/\lVert\vect{f}\rVert_2$，使样本间距离等价于余弦距离。
+四类特征统一经标准化与主成分分析降到 64 维后再聚类。
+
+图\ref{fig:task1-samples}给出每类的前三张样本。六类目标的形状、纹理与背景差异较大，
+这一方面说明任务的可分性较好，另一方面也提示：如果只看单一的颜色或纹理统计量，
+容易把“同材质不同类别”的样本混在一起，因此需要语义层次更强的表示。
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=\linewidth]{figures/task1_samples.png}
+  \caption{聚类数据集的六类样本示例（每类三张）。\\Sample images of the six classes.}
+  \Description{三行六列图像网格，每列对应一个类别。}
+  \label{fig:task1-samples}
+\end{figure}
+
+\subsection{聚类方法}
+\label{sec:task1-method}
+本报告比较四种有代表性的划分式与层次式方法。K-Means\cite{macqueen1967}交替执行“分配样本到最近中心”
+与“用簇均值更新中心”，对式\eqref{eq:kmeans}做坐标下降；它以欧氏距离为前提，隐含各簇球形且方差相近的假设。
+高斯混合模型\cite{dempster1977}把数据看作 $K$ 个高斯分量的混合，用 EM 算法最大化对数似然，
+其划分由后验概率最大者给出，能够描述椭球状、大小不一的簇。
+Ward 层次聚类\cite{ward1963}每次合并使簇内平方和增量最小的两个簇，最终截断为 $K$ 个簇，
+它不依赖初始中心，适合样本量中等的场景。谱聚类\cite{ng2002}在样本相似度图的拉普拉斯矩阵上做特征分解，
+再对前 $K$ 个特征向量做 K-Means，能够处理非凸簇，但结果对近邻图构造与尺度参数敏感。
+
+簇数 $K$ 的选择同时参考三种信号：轮廓系数随 $K$ 的变化、簇内平方和（SSE）的肘部，
+以及在已知真实类别时 ARI 的变化。前两者不需要标签，可以用于真实的无监督场景；
+后者只用于事后验证，不参与建模。
+
+\subsection{实验结果分析}
+\label{sec:task1-result}
+表\ref{tab:task1-feature}给出四种特征在 K-Means 下的结果。四种特征都得到 ARI$=$1.000 的完美划分，
+说明本数据集的类间差异在 64 维子空间中已经足够大；但内部指标区分明显：
+深度特征的轮廓系数为 0.910，而原始像素、颜色统计与 HOG 分别为 0.636、0.689 与 0.590。
+轮廓系数衡量的是簇的“紧凑—分离”程度，它比 ARI 更严格：ARI 只要求划分正确，
+并不要求簇在空间中足够分散。深度特征同时取得最高 ARI 与最大间隔，
+说明预训练网络学到的语义表示比手工特征更适合该任务。
+
+\begin{table}[tbp]
+  \caption{不同图像特征在 K-Means（$K=6$，64 维 PCA）下的聚类结果}
+  \label{tab:task1-feature}
+  \centering
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{lcccc}
+    \toprule
+    特征 & ARI & NMI & ACC & 轮廓系数 \\
+    \midrule
+    原始像素 $48\times48$ & 1.000 & 1.000 & 1.000 & 0.636 \\
+    HSV 颜色统计 & 1.000 & 1.000 & 1.000 & 0.689 \\
+    HOG & 1.000 & 1.000 & 1.000 & 0.590 \\
+    ResNet18 全局特征 & 1.000 & 1.000 & 1.000 & \textbf{0.910} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+表\ref{tab:task1-algo}比较四种算法在深度特征上的表现。K-Means、GMM 与 Ward 都得到完美划分，
+谱聚类的 ARI 仅为 0.620、ACC 为 0.652。原因在于谱聚类依赖 $k$ 近邻图刻画局部相似度：
+在 64 维空间中，每类 100 个样本形成的局部邻域较稀疏，近邻图容易在簇内断裂、在簇间产生桥接边，
+特征分解得到的嵌入因此把部分样本混在一起。这一结果说明，当特征空间本身已经线性可分时，
+基于全局距离的简单方法反而更稳健。
+
+\begin{table}[tbp]
+  \caption{不同聚类算法在 ResNet18 特征上的结果（$K=6$）}
+  \label{tab:task1-algo}
+  \centering
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{lcccc}
+    \toprule
+    算法 & ARI & NMI & ACC & 轮廓系数 \\
+    \midrule
+    K-Means & 1.000 & 1.000 & 1.000 & \textbf{0.910} \\
+    高斯混合（全协方差） & 1.000 & 1.000 & 1.000 & \textbf{0.910} \\
+    Ward 层次聚类 & 1.000 & 1.000 & 1.000 & \textbf{0.910} \\
+    谱聚类（$k$NN 图） & 0.620 & 0.800 & 0.652 & 0.318 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+图\ref{fig:task1-tsne}用 t-SNE 把 64 维特征降到二维。左图为真实类别，右图为 K-Means 划分
+（簇编号经匈牙利匹配对齐到类别编号，仅用于展示）。两图的颜色分布完全一致，
+六个簇在二维嵌入中互不重叠，且同一类内部呈紧凑的团状结构，与 0.910 的轮廓系数相互印证。
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=\linewidth]{figures/task1_tsne.png}
+  \caption{t-SNE 可视化：真实类别（左）与 K-Means 划分（右）。\\t-SNE embedding coloured by ground truth and by K-Means clusters.}
+  \Description{两个并排的二维散点图，六个颜色不同的簇彼此分离且位置一一对应。}
+  \label{fig:task1-tsne}
+\end{figure}
+
+图\ref{fig:task1-kselect}给出 $K$ 从 2 到 12 时轮廓系数与 ARI 的变化。
+轮廓系数在 $K=6$ 处取得唯一峰值 0.910，$K=5$ 与 $K=7$ 分别为 0.772 与 0.821；
+SSE 在 $K=6$ 处也出现明显拐点（由 $K=5$ 的 58.6 降到 22.5，之后降幅趋于平缓）。
+两种无监督判据一致指向 $K=6$，与数据集真实类别数吻合。
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=0.86\linewidth]{figures/task1_kselect.png}
+  \caption{簇数选择：轮廓系数（实线）与 ARI（虚线）随 $K$ 的变化。\\Cluster-number selection using silhouette and ARI.}
+  \Description{折线图，轮廓系数在 K 等于 6 时达到峰值。}
+  \label{fig:task1-kselect}
+\end{figure}
+
+为检查结果是否依赖偶然的初始化，本报告另外做了两项实验。
+其一是白化消融：对同一组 PCA 特征再做白化（各主成分方差归一），K-Means 的 ARI 由 1.000 降到 0.495、
+ACC 由 1.000 降到 0.675。原因在于白化会把方差很小的噪声方向放大到与主方向同等重要，
+而深度特征的低方差方向主要编码背景与压缩噪声。
+其二是稳定性检验：随机抽取 60\% 的样本重复聚类 5 次，ARI 均为 1.000，说明划分对样本扰动不敏感。
+
+需要指出的是，本任务的类别差异较大、目标居中且背景干净，因此方法之间的差距被压缩。
+在更困难的场景（类内差异大、背景杂乱、目标尺度变化）中，表\ref{tab:task1-feature}中轮廓系数的差异
+会比 ARI 更能反映表示质量，这也是本报告同时报告内部指标的原因。
+
+\section{任务二：图像异常检测}
+\label{sec:task2}
+\subsection{问题描述与定义}
+\label{sec:task2-problem}
+给定只含正常样本的训练集 $\mathcal{D}=\{\vect{x}_i\}_{i=1}^{m}$ 与测试图像 $\vect{x}$，
+异常检测要求学习打分函数 $s(\vect{x})$，使正常图像的分数低、异常图像的分数高，
+再以阈值 $\tau$ 判定 $\hat{y}=\mathbb{I}\{s(\vect{x})\ge\tau\}$。
+本任务虽然提供了 50 张带异常的图像，但主实验只使用 200 张正常图像训练，
+异常样本仅用于（i）与有监督上界对比、（ii）选择阈值时的事后分析，不参与主流模型拟合。
+
+评价指标采用不依赖阈值的 AUROC 与平均精度 AP，以及最优阈值下的 $F_1$：
+\begin{equation}
+  \begin{aligned}
+    \mathrm{TPR}&=\frac{|\mathcal{S}\cap\mathcal{A}|}{|\mathcal{A}|},\quad
+    \mathrm{FPR}=\frac{|\mathcal{S}\cap\mathcal{N}|}{|\mathcal{N}|},\\
+    \mathrm{Precision}&=\frac{|\mathcal{S}\cap\mathcal{A}|}{|\mathcal{S}|},\quad
+    F_1=\frac{2\,\mathrm{P}\cdot\mathrm{R}}{\mathrm{P}+\mathrm{R}},
+  \end{aligned}
+  \label{eq:metrics}
+\end{equation}
+其中 $\mathcal{S}$ 为被判为异常的样本集合，$\mathcal{A}$、$\mathcal{N}$ 分别为真实异常与正常集合，
+$\mathrm{P}$、$\mathrm{R}$ 为精确率与召回率，且 $\mathrm{R}=\mathrm{TPR}$。AUROC 等于 TPR 对 FPR 曲线下的面积，AP 为精度—召回曲线下的面积，
+二者在类别极不平衡时比准确率更可靠。
+
+\subsection{图像特征表示}
+\label{sec:task2-feature}
+异常往往只在局部出现（划痕、缺料、错位），因此本报告同时构造全局与局部两种表示。
+全局表示沿用式\eqref{eq:gap}的 512 维池化特征，用于判断“整张图是否异常”；
+局部表示取 ResNet18 的 layer2（128 通道，$32\times32$）与 layer3（256 通道，$16\times16$）输出，
+把 layer2 自适应平均池化到 $16\times16$ 后与 layer3 拼接，得到 $16\times16$ 个 384 维的 patch 向量：
+\begin{equation}
+  \vect{p}_{u,v}=\bigl[\mathrm{Pool}(\vect{F}_2)_{:,:,u,v};\ \vect{F}_3{}_{:,:,u,v}\bigr],
+  \quad u,v\in\{1,\dots,16\}.
+  \label{eq:patch}
+\end{equation}
+这样每个 patch 对应原图 $16\times16$ 网格中的一个单元，既保留语义信息，又具备定位能力。
+所有特征在进入距离计算前做 L2 归一化。
+
+\subsection{异常检测方法}
+\label{sec:task2-method}
+本报告实现五种只用正常样本训练的方法，覆盖密度估计、近邻、边界与重构四类思路。
+
+\textbf{马氏距离}假设正常特征服从多元高斯分布，用训练集的均值与协方差估计其密度：
+\begin{equation}
+  s(\vect{x})=(\vect{x}-\hat{\vect{\mu}})^{\mathsf T}
+  \hat{\boldsymbol{\Sigma}}^{-1}(\vect{x}-\hat{\vect{\mu}}).
+  \label{eq:maha}
+\end{equation}
+由于 512 维特征只有 200 个样本，样本协方差不可逆，这里采用 Ledoit-Wolf 收缩估计
+$\hat{\boldsymbol{\Sigma}}=(1-\rho)\hat{\boldsymbol{\Sigma}}_{\mathrm{s}}+\rho\,\mathrm{tr}(\hat{\boldsymbol{\Sigma}}_{\mathrm{s}})\vect{I}/d$，
+在偏差与方差之间折中。
+
+\textbf{kNN 距离}取样本到训练集最近 $k=5$ 个正常样本的平均欧氏距离作为异常分数，
+它不假设任何分布，适合多峰的正常模式。
+
+\textbf{单类 SVM}\cite{scholkopf2001}在核空间中寻找一个包含绝大多数正常样本的最小超球，
+以样本到超平面的有符号距离作为分数，本报告取 RBF 核、$\nu=0.05$。
+
+\textbf{PCA 重构误差}用前 64 个主成分重构样本，以残差平方和作为分数：
+\begin{equation}
+  s(\vect{x})=\bigl\lVert \vect{x}-\vect{U}\vect{U}^{\mathsf T}\vect{x}\bigr\rVert_2^2 ,
+  \label{eq:pcarec}
+\end{equation}
+它假设正常样本位于低维线性子空间，异常样本偏离该子空间。
+
+\textbf{PatchCore 式局部记忆库}把每个正常图像切成 256 个 patch 向量，
+随机采样后建立记忆库，用测试 patch 到记忆库的最近邻距离构造异常图，
+再对异常图做 top-2\% 池化得到图像分数，流程见算法\ref{alg:patchcore}。
+该方法只依赖正常样本，且能给出像素级定位，是当前工业异常检测的代表性做法\cite{roth2022,defard2021}。
+
+\begin{algorithm}[tbp]
+  \caption{PatchCore 式局部记忆库的构建与打分}
+  \label{alg:patchcore}
+  \begin{algorithmic}[1]
+    \Require 正常图像集 $\mathcal{D}$，测试图像 $\vect{x}$，采样数 $q$，近邻数 $k$
+    \Ensure 图像级异常分数 $s$，异常图 $\vect{M}$
+    \State $\mathcal{M}\gets\varnothing$
+    \For{每张正常图像 $I\in\mathcal{D}$}
+      \State 由式\eqref{eq:patch}提取 patch 特征 $\{\vect{p}_{u,v}\}$
+      \State 随机抽取 $q$ 个 patch 加入记忆库 $\mathcal{M}$
+    \EndFor
+    \State 用主成分分析把 $\mathcal{M}$ 降到 128 维并重新归一化
+    \For{测试图像的每个 patch $\vect{p}_{u,v}$}
+      \State $d_{u,v}\gets$ $\vect{p}_{u,v}$ 到 $\mathcal{M}$ 中最近邻的欧氏距离
+    \EndFor
+    \State $\vect{M}\gets[d_{u,v}]_{16\times16}$，$s\gets$ $\vect{M}$ 中最大 2\% 元素的均值
+    \State \Return $s,\vect{M}$
+  \end{algorithmic}
+\end{algorithm}
+
+\subsection{实验结果分析}
+\label{sec:task2-result}
+两个类别的划分与结果如表\ref{tab:task2}所示。hazelnut 的异常样本更易区分：
+最优的 PatchCore 式方法 AUROC 为 0.992、AP 为 0.981；zipper 的异常更细微（多为拉链齿的局部缺损或错位），
+所有方法的 AUROC 都下降约 5 个百分点，最优为 kNN 的 0.942。
+从宏平均看，PatchCore 式局部记忆库的 AUROC 最高（0.963），PCA 重构的 $F_1$ 最高（0.902），
+马氏距离则在两类上都保持稳定（0.959/0.931）。
+
+\begin{table}[tbp]
+  \caption{图像异常检测结果（AUROC / AP / 最优 $F_1$）}
+  \label{tab:task2}
+  \centering
+  \setlength{\tabcolsep}{2pt}
+  \begin{tabular}{lcccccc}
+    \toprule
+    \multirow{2}{*}{方法} & \multicolumn{3}{c}{hazelnut} & \multicolumn{3}{c}{zipper} \\
+    \cmidrule(lr){2-4}\cmidrule(lr){5-7}
+     & AUC & AP & $F_1$ & AUC & AP & $F_1$ \\
+    \midrule
+    马氏距离 & 0.987 & 0.977 & 0.966 & 0.931 & 0.885 & 0.812 \\
+    kNN（$k=5$） & 0.973 & 0.959 & 0.929 & \textbf{0.942} & \textbf{0.896} & 0.815 \\
+    单类 SVM & 0.928 & 0.863 & 0.788 & 0.877 & 0.801 & 0.714 \\
+    PCA 重构 & 0.987 & 0.977 & 0.966 & 0.915 & 0.873 & \textbf{0.839} \\
+    PatchCore 式 & \textbf{0.992} & \textbf{0.981} & 0.929 & 0.933 & 0.860 & \textbf{0.839} \\
+    \midrule
+    有监督 LR（上界） & 0.998 & 0.996 & 0.968 & 0.958 & 0.931 & 0.897 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+值得强调的是最后一行：使用 50 张异常图像训练的逻辑回归只把宏平均 AUROC 提高到 0.978，
+比最好的无监督方法高 1.5 个百分点。这说明在该数据上，“正常性”本身已经包含了足够强的判别信息，
+异常标签的边际收益有限；同时也说明无监督方法并没有因为缺少异常样本而失效。
+
+图\ref{fig:task2-roc}给出两个类别的 ROC 曲线。hazelnut 上各方法在低假阳性区几乎重合，
+差异主要出现在 FPR 大于 0.1 之后；zipper 上单类 SVM 明显落后，
+因为它的超球边界由 $\nu$ 控制，对正常样本中的纹理多样性不够敏感。
+图\ref{fig:task2-maps}展示 PatchCore 式方法生成的异常热力图：
+两个异常样本的高响应区域分别落在坚果表面的裂纹与拉链齿的缺损处，
+与人工标注的缺陷位置一致；正常样本的热力图整体偏低且分散。
+第三列的正常 hazelnut 得到偏高的分数（17.65），属于误报，
+原因是该图边缘存在强反光，其局部纹理与训练集中的正常模式差异较大，
+这提示实际部署时需要加入光照归一化或允许一定比例的复检。
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=\linewidth]{figures/task2_roc.png}
+  \caption{两个类别的 ROC 曲线（括号内为 AUROC）。\\ROC curves on hazelnut and zipper.}
+  \Description{两个并排的 ROC 曲线图，多数曲线靠近左上角。}
+  \label{fig:task2-roc}
+\end{figure}
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=\linewidth]{figures/task2_maps.png}
+  \caption{PatchCore 式方法的异常热力图（上：hazelnut，下：zipper；括号内为图像分数）。\\Anomaly heatmaps produced by the patch memory bank.}
+  \Description{两行三列的图像，异常样本的缺陷区域被红色高亮。}
+  \label{fig:task2-maps}
+\end{figure}
+
+阈值选择需要单独说明。表\ref{tab:task2}中的 $F_1$ 使用在测试集上扫描得到的最优阈值，
+它代表阈值的上界；实际部署时阈值只能由正常样本的分数分布确定。
+若改用训练正常样本分数的 95\% 分位作为阈值，hazelnut 上马氏距离的召回率达到 1.000，
+但精确率只有 0.273；zipper 上 kNN 的召回率为 1.000、精确率为 0.395。
+原因有两方面：一是测试集的正常样本只有 32--40 张，5\% 的分位点对应的误报绝对数很小，
+却会在如此小的基数上被放大为数十个百分点的假阳性率；
+二是正常样本的分数分布右尾较长，95\% 分位落在尾部的中段，
+大量“偏难”的正常样本因此被误判。实践中的做法是把阈值提高到 99\% 分位、
+用更多的正常样本估计分位点，或把检测结果交给人工复检，
+这与任务四中“以精确率换召回率”的取舍是同一类问题。
+
+\section{任务三：时间序列预测}
+\label{sec:task3}
+\subsection{问题描述与定义}
+\label{sec:task3-problem}
+给定 $d=21$ 维气象观测序列 $\{\vect{z}_t\}_{t=1}^{T}$，要求用过去 $L=12$ 个时间点（2 小时）的全部指标
+预测下一时间点的二氧化碳浓度：
+\begin{equation}
+  \hat{y}_{t+1}=f\bigl(\vect{z}_{t-L+1},\dots,\vect{z}_{t}\bigr),\qquad
+  y_{t+1}=[\vect{z}_{t+1}]_{\mathrm{CO_2}} .
+  \label{eq:window}
+\end{equation}
+这是一个多变量输入、单变量输出的回归问题。评价指标取
+\begin{equation}
+  \begin{aligned}
+    \mathrm{RMSE}&=\sqrt{\frac{1}{n}\sum_{i=1}^{n}(\hat{y}_i-y_i)^2},\qquad
+    \mathrm{MAE}=\frac{1}{n}\sum_{i=1}^{n}|\hat{y}_i-y_i|,\\
+    R^2&=1-\frac{\sum_{i}(\hat{y}_i-y_i)^2}{\sum_{i}(y_i-\bar{y})^2},
+  \end{aligned}
+  \label{eq:regmetrics}
+\end{equation}
+并辅以平均绝对百分比误差 MAPE。CO$_2$ 的量纲为 ppm，RMSE 与 MAE 直接以 ppm 解释。
+
+\subsection{数据预处理与划分}
+\label{sec:task3-preprocess}
+原始数据共 26\,200 条记录，采样间隔 10 分钟，时间跨度为 2020 年 1 月 1 日至 6 月 30 日。
+检查发现三类问题：（i）以 $-9999$ 表示的缺失标记，分别出现在风速（1 处）、
+最大光合有效辐射（10 处）与 CO$_2$（34 处）；（ii）1 个重复时间戳；
+（iii）时间网格不完整，存在一个 1 小时 40 分钟的间隔（缺 9 个时间点）。
+
+预处理按以下顺序进行：先去重并按时间排序；再把 $-9999$ 替换为缺失值；
+然后重采样到完整的 10 分钟网格（26\,208 个时间点）；最后用时间加权线性插值补齐。
+插值只影响约 0.2\% 的时间点，且缺失段前后均为连续观测，不会引入明显的分布偏移。
+需要说明的是，CO$_2$ 同时是输入特征与预测目标，缺失段的插值会让该段的“过去值”与“未来值”都来自同一插值曲线，
+因此本报告在统计误差时保留了这些时间点，但其影响可以忽略。
+
+划分采用严格的时间顺序，前 70\% 作为训练集、接下来 15\% 作为验证集、最后 15\% 作为测试集，
+分别对应 18\,333、3\,931、3\,932 个滑动窗口。标准化（零均值、单位方差）只在训练段上拟合，
+再应用到验证段与测试段，避免信息泄漏。窗口长度 $L=12$ 对应题目要求的 2 小时；
+相邻窗口高度重叠，这符合滚动预测的实际使用方式，但会使测试误差在时间上相关，
+因此本报告同时报告 MAE 与 MAPE，避免只看单一指标。
+
+\subsection{预测模型}
+\label{sec:task3-method}
+本报告比较八种模型，覆盖基线、线性、树、核与神经网络五类。
+\textbf{持续性基线}直接用当前时刻的 CO$_2$ 作为预测值，即 $\hat{y}_{t+1}=y_t$，
+它是强自相关序列上必须比较的下界。
+\textbf{岭回归}把 $12\times21=252$ 维窗口展平后做带 $L_2$ 正则的最小二乘，正则系数取 1.0。
+\textbf{随机森林}\cite{breiman2001}与\textbf{梯度提升树}\cite{friedman2001}分别用 300 棵决策树，
+前者按 $40\%$ 的特征子采样、叶节点最少 2 个样本，后者用深度 3、学习率 0.05、行采样 0.8。
+\textbf{多层感知机}为 $252\to128\to64\to1$ 的两层 ReLU 网络，带 $10^{-3}$ 的权重衰减与早停。
+\textbf{支持向量回归}\cite{cortes1995}使用 RBF 核，因核方法在样本较多时较慢，训练段随机取 6\,000 个窗口。
+\textbf{LSTM}\cite{hochreiter1997}与\textbf{一维卷积网络}直接以 $12\times21$ 的序列为输入：
+前者用 64 维隐藏状态并取最后时刻的输出，后者用两层 64 通道、卷积核为 3 的一维卷积加全局平均池化，
+两者都以均方误差训练 30 轮并在验证集上保留最优参数。
+
+树模型在本任务中面临一个结构性困难：决策树的分段常数预测无法外推到训练集未覆盖的取值区间。
+训练段的 CO$_2$ 范围为 405--500 ppm，而测试段为 396--524 ppm，两端都超出了训练范围，
+直接用树模型预测绝对浓度会产生系统偏差。为此本报告增加了“增量目标”变体：
+令 $\Delta y_{t+1}=y_{t+1}-y_t$，用同一组特征预测增量，再还原为
+\begin{equation}
+  \hat{y}_{t+1}=y_t+\hat{f}\bigl(\vect{z}_{t-L+1},\dots,\vect{z}_{t}\bigr).
+  \label{eq:delta}
+\end{equation}
+这样树模型只需要学习局部变化量，而在增量上的分布比绝对浓度更稳定。
+岭回归、多层感知机与两种深度模型预测的也是标准化后的绝对浓度，未做增量变换。
+
+\subsection{实验结果分析}
+\label{sec:task3-result}
+表\ref{tab:task3}汇总测试集结果。持续性基线的 RMSE 为 3.51 ppm、$R^2$ 为 0.978，
+说明 CO$_2$ 具有很强的短时自相关性，任何模型都必须先超过这一基线才有意义。
+岭回归把 RMSE 降到 3.40 ppm；随机森林与梯度提升树直接预测绝对浓度时分别退化到 5.52 与 4.93 ppm，
+RMSE 比基线高 40\% 以上，验证了上节关于外推的分析。
+改用增量目标后，随机森林的 RMSE 降到 3.33 ppm，梯度提升树降到 3.42 ppm，
+两者都重新优于持续性基线，其中随机森林的增量变体是全部模型中最优的（RMSE 3.332 ppm，$R^2$ 0.980）。
+
+\begin{table}[tbp]
+  \caption{时间序列预测的测试集结果（CO$_2$，ppm）}
+  \label{tab:task3}
+  \centering
+  \setlength{\tabcolsep}{3pt}
+  \begin{tabular}{lcccc}
+    \toprule
+    模型 & RMSE & MAE & MAPE(\%) & $R^2$ \\
+    \midrule
+    持续性基线 & 3.508 & 1.951 & 0.442 & 0.9781 \\
+    岭回归 & 3.400 & 1.930 & 0.438 & 0.9794 \\
+    随机森林 & 5.520 & 3.318 & 0.759 & 0.9458 \\
+    随机森林（增量） & \textbf{3.332} & \textbf{1.858} & \textbf{0.420} & \textbf{0.9802} \\
+    梯度提升树 & 4.929 & 3.212 & 0.744 & 0.9568 \\
+    梯度提升树（增量） & 3.421 & 1.904 & 0.430 & 0.9792 \\
+    多层感知机 & 5.177 & 3.506 & 0.803 & 0.9523 \\
+    支持向量回归 & 18.086 & 12.620 & 2.885 & 0.4181 \\
+    LSTM & 5.485 & 3.742 & 0.858 & 0.9465 \\
+    LSTM（增量） & 3.385 & 1.873 & 0.423 & 0.9796 \\
+    一维卷积网络 & 5.695 & 3.811 & 0.867 & 0.9423 \\
+    一维卷积网络（增量） & 3.358 & 1.851 & 0.419 & 0.9799 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+多层感知机（5.18 ppm）与支持向量回归（18.09 ppm）表现不佳。前者在 18\,333 个高度重叠的窗口上训练，
+有效样本量远小于名义样本量，早停过早；后者在 252 维输入上使用单一尺度的高斯核，
+不同特征的时间尺度（秒级的辐射变化与小时级的温度变化）无法被一个核宽度同时覆盖。
+两个序列模型也呈现同样的规律：直接预测绝对浓度时，LSTM 与一维卷积网络的 RMSE 分别为 5.485 与 5.695 ppm，
+甚至略差于持续性基线；改用增量目标后，两者分别降到 3.385 与 3.358 ppm，
+与随机森林的增量变体（3.332 ppm）基本持平。这说明在本任务中，
+“预测什么”比“用什么模型”更关键：把绝对浓度改写为局部增量之后，
+线性模型、树模型与神经网络三类假设不同的模型都收敛到 3.3--3.4 ppm 的水平，
+剩余误差主要来自 CO$_2$ 的短时突变而非模型容量。
+
+这一现象也可以用图\ref{fig:task3-lag}解释。随机森林的特征重要性高度集中在窗口最后两个时刻：
+$\tau=1$ 占 45.4\%、$\tau=2$ 占 25.9\%，两者合计 71.3\%，之后迅速衰减到 1\% 以下。
+由于预测值几乎等于“当前值 + 小幅修正”，模型实际上学到的就是增量目标所表达的假设，
+这解释了为什么一旦把目标改成增量，所有模型的误差都落到同一量级。
+
+图\ref{fig:task3-curve}给出测试段前 500 个时间点的预测曲线。最优模型的预测与观测几乎重合，
+但在 CO$_2$ 快速上升的时段存在系统性低估，这与滞后特征的平滑效应一致：
+模型看到的仍是过去 2 小时的平均水平。
+图\ref{fig:task3-error}进一步显示，残差近似零均值，主要集中在 $\pm5$ ppm 内，
+但误差的绝对值随 CO$_2$ 水平升高而增大，说明高浓度段的动态更剧烈、更难预测。
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=\linewidth]{figures/task3_curve.png}
+  \caption{测试集前 500 个时间点的预测曲线。\\Observed and predicted CO$_2$ on the test segment.}
+  \Description{黑色实线与虚线几乎重合的折线图。}
+  \label{fig:task3-curve}
+\end{figure}
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=\linewidth]{figures/task3_error.png}
+  \caption{预测误差分布（左）与残差随浓度水平的变化（右）。\\Error distribution and residuals versus CO$_2$ level.}
+  \Description{左图为误差直方图，右图为残差散点图。}
+  \label{fig:task3-error}
+\end{figure}
+
+图\ref{fig:task3-lag}给出滞后重要性的完整分布，其形态与上面的分析一致：
+有效信息集中在最近 20 分钟，更早的观测只起到平滑与趋势提示的作用，
+因此继续增加窗口长度带来的收益有限。
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=0.8\linewidth]{figures/task3_lag.png}
+  \caption{随机森林特征重要性按滞后阶数的聚合结果。\\Aggregated feature importance by lag.}
+  \Description{柱状图，滞后 1 和 2 的重要性最高。}
+  \label{fig:task3-lag}
+\end{figure}
+
+\section{任务四：无监督疾病判断}
+\label{sec:task4}
+\subsection{问题描述与定义}
+\label{sec:task4-problem}
+训练集 $\mathcal{D}=\{\vect{x}_i\}_{i=1}^{m}\subset\mathbb{R}^{6}$ 全部为正常样本，
+测试集同时包含正常与患病样本，阳性率仅 4.86\%。这构成典型的单类分类问题：
+模型只能学习正常样本的分布，把偏离该分布的样本判为患病。
+与任务二不同，这里没有异常样本可用于验证或调参，阈值只能由正常样本的分数分布确定。
+
+评价指标为 AUROC、平均精度 AP、最优阈值下的 $F_1$，以及在固定假阳性率下的召回率
+$\mathrm{TPR@FPR}$。医疗筛查场景通常更关心后者：允许一定的误报，但不能漏诊，
+因此 $\mathrm{TPR@FPR}=5\%$ 与 $10\%$ 是比准确率更有参考价值的指标。
+
+\subsection{数据处理与特征分析}
+\label{sec:task4-data}
+训练集 1\,839 条、测试集 1\,933 条（其中 94 条阳性），6 个特征均已脱敏并近似标准化
+（训练集均值约为 0、标准差约为 1），因此不再做额外的尺度变换，只按训练集统计量统一标准化。
+
+表\ref{tab:task4-feat}给出各特征在训练正常样本与测试阳性样本之间的差异。
+特征 2 在阳性样本上显著偏高（均值 3.76，正常样本约 $-0.08$），
+其特征 3、4、6 显著偏低（均值分别为 $-1.40$、$-2.14$、$-2.28$）。
+单变量 AUROC 也印证了这一点：特征 2 单独使用即可达到 0.986，
+特征 4 与特征 6 取反向后分别达到 0.985 与 0.992，
+而特征 1（0.480）与特征 5（0.596）几乎没有判别力。
+
+\begin{table}[tbp]
+  \caption{甲状腺数据各特征的单变量判别能力}
+  \label{tab:task4-feat}
+  \centering
+  \setlength{\tabcolsep}{3.2pt}
+  \begin{tabular}{lcccc}
+    \toprule
+    特征 & 正常均值 & 阳性均值 & 单变量 AUC & Cohen's $d$ \\
+    \midrule
+    feature\_1 & $-0.01$ & $-0.09$ & 0.480 & $-0.10$ \\
+    feature\_2 & $-0.08$ & $3.76$ & \textbf{0.986} & $22.3$ \\
+    feature\_3 & $-0.04$ & $-1.40$ & 0.143 & $-1.50$ \\
+    feature\_4 & $0.05$ & $-2.14$ & 0.015 & $-2.25$ \\
+    feature\_5 & $0.02$ & $0.23$ & 0.596 & $0.27$ \\
+    feature\_6 & $0.04$ & $-2.28$ & 0.008 & $-2.36$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+这一分析揭示了两点。第一，疾病在特征空间中表现为一个方向明确的偏移：
+沿“特征 2 增大、特征 3/4/6 减小”的方向远离正常簇，而不是弥散在各处。
+第二，训练集在特征 3、4、6 上存在极端值（最大值分别为 11.55、9.33、14.99），
+远超测试正常样本的范围。这说明正常训练集混入了少量重尾样本或标注噪声，
+会严重影响基于协方差的方法，而基于分位数与随机划分的方法更稳健。
+
+\subsection{无监督方法}
+\label{sec:task4-method}
+本报告实现九种单类方法（其中高斯密度有三种协方差估计）。\textbf{高斯密度}用训练集的均值与协方差估计多元正态分布，
+取负对数似然（等价于马氏距离）作为分数，分别使用极大似然、Ledoit-Wolf 收缩与最小协方差行列式（MCD）
+三种协方差估计，后者对离群点更稳健。\textbf{kNN 距离}取到最近 5 个正常样本的平均距离。
+\textbf{单类 SVM}与\textbf{LOF}\cite{breunig2000}分别从边界与局部密度两个角度刻画正常性；
+本报告在训练集与测试集的并集上估计 LOF 的局部可达密度（直推式），再取测试样本的分数。
+\textbf{Isolation Forest}\cite{liu2008}用随机超平面划分空间，以样本被孤立的平均路径长度作为异常分数，
+它对特征尺度不敏感、对重尾分布稳健。
+\textbf{PCA 重构}以 4 维主子空间的重构误差作为分数。
+\textbf{自编码器}用 $6\to16\to4\to16\to6$ 的全连接网络在正常样本上最小化重构误差，
+以测试样本的重构误差作为分数。
+
+阈值设定分两种：一是训练正常样本分数的 95\% 分位（完全无监督，可直接部署）；
+二是在测试集上扫描得到的最优 $F_1$ 阈值（代表上界，仅用于比较方法本身的排序能力）。
+
+\subsection{实验结果分析}
+\label{sec:task4-result}
+表\ref{tab:task4}给出结果。Isolation Forest 的综合表现最好，AUROC 0.981、AP 0.821、最优 $F_1$ 0.835；
+马氏类方法（MLE/Ledoit-Wolf/MCD）与 kNN 的 AUROC 都在 0.972--0.977 之间，
+略低于 Isolation Forest，但差距不大。单类 SVM 的 AUROC 为 0.975，
+在 5\% 假阳性率下召回率达到 0.936，与最优方法持平。
+
+\begin{table}[tbp]
+  \caption{甲状腺疾病判断结果（阳性率 4.86\%）}
+  \label{tab:task4}
+  \centering
+  \setlength{\tabcolsep}{1.6pt}
+  \begin{tabular}{lccccc}
+    \toprule
+    方法 & AUROC & AP & $F_1$ & TPR@5\% & TPR@10\% \\
+    \midrule
+    高斯（MLE） & 0.972 & 0.794 & 0.732 & 0.915 & 0.947 \\
+    高斯（LW） & 0.972 & 0.797 & 0.741 & 0.936 & 0.947 \\
+    高斯（MCD） & 0.975 & 0.793 & 0.753 & 0.936 & 0.947 \\
+    kNN 距离 & 0.977 & 0.801 & 0.749 & 0.926 & 0.947 \\
+    单类 SVM & 0.975 & 0.782 & 0.765 & 0.936 & 0.947 \\
+    LOF & 0.592 & 0.116 & 0.125 & 0.106 & 0.170 \\
+    iForest & \textbf{0.981} & \textbf{0.821} & \textbf{0.835} & 0.936 & 0.947 \\
+    PCA 重构 & 0.657 & 0.102 & 0.144 & 0.085 & 0.128 \\
+    自编码器 & 0.898 & 0.579 & 0.571 & 0.596 & 0.660 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+LOF（0.592）与 PCA 重构（0.657）明显失效。前者的异常分数依赖局部可达密度，
+当正常样本呈单峰、稠密分布时，远离簇心的疾病样本虽然“全局”很远，
+但其局部邻域密度未必低，分数因此被压缩；后者只保留 4 个主成分，
+而训练集在特征 3/4/6 上的极端值把主成分方向拉偏，导致正常样本的重构误差反而更大。
+自编码器（0.898）居中，受训练样本只有 1\,839 条且网络容量有限的影响，
+其潜在空间不足以刻画 6 维数据的全部正常变异。
+
+图\ref{fig:task4-roc}的 ROC 曲线显示，除 LOF 与 PCA 重构外，
+其余方法的曲线在低假阳性区高度重合，差异主要体现在召回率 0.9 以上的尾部。
+图\ref{fig:task4-pca}把测试样本投影到前两个主成分：疾病样本集中在左下与上方两处，
+与正常样本的主体明显分离，但仍有少量疾病样本落入正常区域，
+这些样本的单变量特征接近正常值，是漏诊的主要来源。
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=0.82\linewidth]{figures/task4_roc.png}
+  \caption{甲状腺数据上各方法的 ROC 曲线。\\ROC curves of the one-class models.}
+  \Description{多条 ROC 曲线，Isolation Forest 最靠近左上角。}
+  \label{fig:task4-roc}
+\end{figure}
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=0.72\linewidth]{figures/task4_pca.png}
+  \caption{测试集在前两个主成分上的分布（三角为患病样本）。\\Test samples in the first two principal components.}
+  \Description{散点图，灰色点为主体，黑色三角偏离主体。}
+  \label{fig:task4-pca}
+\end{figure}
+
+阈值的影响值得单独讨论。若用训练正常样本的 95\% 分位作为阈值，
+Ledoit-Wolf 高斯模型的召回率为 0.936、精确率为 0.497、$F_1$ 为 0.649。
+精确率不到一半，意味着每 10 个报警中约有 5 个是误报；但在筛查场景下，
+以 5\% 的误报换取 93.6\% 的检出通常是可以接受的，误报可通过复查排除。
+若把阈值提高到 99\% 分位，精确率会明显上升而召回率下降，
+实际系统应根据复查成本在两者之间取舍。
+
+还需要指出，本数据集的阳性样本与正常样本在特征 2 上的间隔很大，
+单变量规则即可达到 0.986 的 AUROC，因此任务本身偏容易。
+如果阳性样本与正常样本高度重叠，表\ref{tab:task4}中各方法的排序可能发生变化，
+届时对重尾稳健的 Isolation Forest 与 MCD 的优势会更明显。
+
+\section{拓展任务：跨模态异常检测}
+\label{sec:extension}
+\subsection{问题分析：两种模态的异同}
+\label{sec:ext-problem}
+任务二与任务四都是异常检测，但数据模态、异常形态与评价口径差异明显，表\ref{tab:modal}从六个维度对比。
+两者最本质的共同点是：异常都定义为“偏离正常数据的生成规律”，
+且正常样本充足、异常样本稀缺甚至缺失，因此都适合用单类建模。
+最本质的差异在于异常的空间结构：图像异常是局部的、有空间位置的，
+一个 patch 的纹理异常就足以判定整张图异常；表格异常是整体的、无位置的，
+六个特征的联合取值偏离正常流形才构成异常。
+
+\begin{table}[tbp]
+  \caption{图像异常检测与表格异常检测的对比}
+  \label{tab:modal}
+  \centering
+  \setlength{\tabcolsep}{3pt}
+  \begin{tabular}{p{1.9cm}p{2.85cm}p{2.85cm}}
+    \toprule
+    维度 & 图像（任务二） & 表格（任务四） \\
+    \midrule
+    数据形态 & 高维网格，强空间相关 & 低维向量，特征异构 \\
+    异常形态 & 局部缺陷、纹理突变 & 整体偏移、联合越界 \\
+    正常性来源 & 预训练语义特征 & 特征分布与相关性 \\
+    关键难点 & 光照、反光、对齐 & 重尾、尺度、共线 \\
+    可解释性 & 热力图定位 & 特征贡献 \\
+    评价口径 & AUROC、AP、定位 & AUROC、AP、TPR@FPR \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+由此可以推断：两种模态难以用同一个端到端网络直接处理，
+但可以在“正常性建模”这一层统一。也就是说，用一个与模态无关的头部
+（把表示映射为异常分数）搭配不同的模态编码器，就能覆盖两类任务。
+这正是下面框架的设计思路。
+
+\subsection{统一框架设计}
+\label{sec:ext-method}
+记模态 $m\in\{\text{图像},\text{表格}\}$ 的编码器为 $E_m$，它把原始样本映射为表示
+$\vect{h}=E_m(\vect{x})$；共享头部由编码器 $G$、解码器 $D$ 与原型 $\vect{c}$ 组成，
+其中 $G$ 把 $\vect{h}$ 压到低维潜变量 $\vect{z}=G(\vect{h})$。训练目标为
+\begin{equation}
+  \begin{aligned}
+    \mathcal{L}=&\underbrace{\mathbb{E}_{\vect{x}\sim\mathcal{D}_n}
+    \bigl\lVert \vect{x}-D(G(E_m(\vect{x})))\bigr\rVert_2^2}_{\text{重构}}\\
+    &+\lambda\,\underbrace{\mathbb{E}_{\vect{x}\sim\mathcal{D}_n}
+    \bigl\lVert G(E_m(\vect{x}))-\vect{c}\bigr\rVert_2^2}_{\text{原型紧致}},
+  \end{aligned}
+  \label{eq:unified}
+\end{equation}
+其中 $\mathcal{D}_n$ 为正常样本集，$\vect{c}$ 取正常样本潜变量的均值。
+第一项要求头部能够重建正常样本，第二项借鉴 Deep SVDD\cite{ruff2018}的思想，
+把正常样本压向同一原型。测试时用两项的加权和作为异常分数：
+\begin{equation}
+  s(\vect{x})=\frac{\bigl\lVert \vect{x}-D(G(\vect{h}))\bigr\rVert_2^2}{\sigma_{\mathrm{rec}}}
+  +\lambda\frac{\bigl\lVert G(\vect{h})-\vect{c}\bigr\rVert_2^2}{\sigma_{\mathrm{pro}}},
+  \label{eq:unified-score}
+\end{equation}
+$\sigma_{\mathrm{rec}}$ 与 $\sigma_{\mathrm{pro}}$ 为训练集上两项分数的标准差，用于量纲对齐。
+框架的伪代码见算法\ref{alg:unified}。
+
+\begin{algorithm}[tbp]
+  \caption{跨模态统一异常检测框架}
+  \label{alg:unified}
+  \begin{algorithmic}[1]
+    \Require 模态 $m$，正常训练集 $\mathcal{D}_n$，权重 $\lambda$，潜变量维数 $d_z$
+    \Ensure 异常打分函数 $s(\cdot)$
+    \State 用该模态的预训练模型或标准化流程得到表示 $\vect{h}=E_m(\vect{x})$
+    \State 初始化 $G:\mathbb{R}^{d_h}\to\mathbb{R}^{d_z}$ 与 $D:\mathbb{R}^{d_z}\to\mathbb{R}^{d_h}$
+    \For{每个训练轮次}
+      \State 采样小批量 $\mathcal{B}\subset\mathcal{D}_n$
+      \State $\vect{z}\gets G(E_m(\mathcal{B}))$，$\vect{c}\gets\mathrm{mean}(\vect{z})$
+      \State 按式\eqref{eq:unified}计算损失并更新 $G,D$
+    \EndFor
+    \State 用训练集估计 $\vect{c}$、$\sigma_{\mathrm{rec}}$、$\sigma_{\mathrm{pro}}$
+    \State \Return $s(\vect{x})$（式\eqref{eq:unified-score}）
+  \end{algorithmic}
+\end{algorithm}
+
+在本实验中，图像模态的编码器 $E_{\text{img}}$ 取 ResNet18 的 512 维全局特征，
+表格模态的编码器 $E_{\text{tab}}$ 取标准化后的 6 维特征本身（即恒等映射）。
+两者的共享头部结构相同：$G$ 为“全连接—ReLU—全连接”，$D$ 与之对称，
+隐藏层宽度 128。潜变量维数固定为 $d_z=8$，权重固定为 $\lambda=0.5$，
+两者在实验前按先验设定（潜变量维数与表格特征同量级、重构与紧致两项等权），
+三个数据集共用同一组取值，未在任何数据上调参。
+
+\subsection{结果与讨论}
+\label{sec:ext-result}
+在该配置下，统一框架在 hazelnut、zipper、thyroid 三个测试集上的 AUROC 分别为
+0.913、0.831 与 0.937，对应各模态专用方法的最好结果为 0.992、0.942 与 0.981
+（表\ref{tab:ext}、图\ref{fig:ext-compare}）。
+
+\begin{table}[tbp]
+  \caption{统一框架与专用方法的 AUROC 对比}
+  \label{tab:ext}
+  \centering
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{lccc}
+    \toprule
+    数据集 & 统一框架 & 专用方法（最好） & 差距 \\
+    \midrule
+    hazelnut（图像） & 0.913 & 0.992 & $-$0.079 \\
+    zipper（图像） & 0.831 & 0.942 & $-$0.111 \\
+    thyroid（表格） & 0.937 & 0.981 & $-$0.044 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=0.86\linewidth]{figures/ext_compare.png}
+  \caption{统一框架与各模态专用方法的 AUROC 对比。\\AUROC of the unified framework versus specialized models.}
+  \Description{分组柱状图，比较三个数据集上的两种方法。}
+  \label{fig:ext-compare}
+\end{figure}
+
+结果给出三点结论。第一，同一套“重构 + 原型紧致”的头部确实可以同时处理两种模态：
+在结构完全相同、超参数不做任何调整的前提下，统一框架在三个数据集上都取得了可用的排序能力，
+说明异常检测的共性主要存在于正常性建模层，而不在输入层。
+第二，性能损失的大小与“异常的空间结构”有关，而不是与模态本身有关。
+差距最大的是 zipper（0.111）：它的缺陷是细长的局部缺损，全局 512 维特征在池化时把局部细节平均掉了，
+8 维潜变量无法保留这些信息，因此必须依靠 patch 级表示；
+hazelnut 的缺陷面积较大、对比明显，损失较小（0.079）；
+表格模态的差距反而最小（0.044），因为 6 维正常流形本身简单，
+共享头部从 1\,839 个样本中学到的分布已经足够接近专用方法。
+第三，图像任务还多一层“定位”需求。统一框架给出的是图像级分数，
+若要输出热力图，仍需在 patch 级重复同一头部，这本质上又回到了 PatchCore 式做法。
+因此“统一”是有限度的：共享的是打分与阈值逻辑，不共享的是表示与空间结构。
+
+据此可以对拓展问题给出回答：可以设计出同时检测两种模态异常的框架，
+但它的统一性应建立在“正常性建模”这一抽象层，而不是强行让同一个网络吃两种数据；
+编码器必须保留该模态中“异常可能出现的位置”，否则统一会以精度为代价。
+在精度要求高的场景，仍然需要模态特定的归纳偏置（图像的局部性、表格的稳健统计）。
+
+\FloatBarrier
+\section{总结与展望}
+\label{sec:conclusion}
+\subsection{工作总结}
+本报告完成了四个必做任务与拓展一，主要结论如下。
+（1）图像聚类中，预训练 ResNet18 的全局特征配合 64 维 PCA 与 K-Means/Ward 可得到完全正确的划分
+（ARI 1.000、轮廓系数 0.910），白化会破坏距离结构（ARI 降至 0.495），谱聚类在稀疏近邻图上明显退化。
+（2）图像异常检测中，只用正常样本训练的 PatchCore 式局部记忆库取得最高宏平均 AUROC 0.963，
+与有监督上界 0.978 仅差 1.5 个百分点，异常热力图可定位缺陷；细粒度类别 zipper 的整体难度更高。
+（3）时间序列预测中，CO$_2$ 的强自相关使持续性基线已达到 3.51 ppm 的 RMSE；
+树模型直接预测绝对浓度会因无法外推而退化，改用增量目标后随机森林降至 3.33 ppm，为全部模型中最优。
+（4）无监督疾病判断中，Isolation Forest 取得 AUROC 0.981、AP 0.821，
+优于高斯与 kNN 类方法；LOF 与 PCA 重构因局部密度与线性子空间假设不成立而失效。
+（5）拓展实验表明，图像与表格异常检测可以在“正常性建模”层统一，
+但统一框架的精度低于模态专用方法，表示与空间结构仍需模态特定设计。
+
+\subsection{局限与展望}
+本报告的方法仍有以下局限。第一，图像任务只用了 ImageNet 预训练的通用特征，
+没有在目标数据上做自监督适配，若类别更细或缺陷更微小，
+需要引入更强的自监督表示或少量异常样本做微调。
+第二，聚类任务的类别可分性过强，ARI 饱和在 1.000，无法充分体现算法差异，
+后续应在类内差异更大、背景更杂乱的数据上重复实验。
+第三，时间序列部分只做了单步预测，实际应用更关心多步滚动预测，
+误差会随预测步长累积，需要引入多步训练策略或概率预测。
+第四，甲状腺数据的阳性样本与正常样本间隔较大，结论对其他疾病数据的推广性有限。
+第五，拓展框架只在三个数据集上验证，且图像侧仍是特征级建模，
+未来可以把 patch 级表示与表格稳健统计统一到同一个概率框架下。
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{bib/course-report-references}
+
+\appendix
+\section{小组分工}
+\label{app:division}
+\begin{table}[htbp]
+\caption{小组成员及分工}
+\label{tab:division}
+\centering
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{llp{3.6cm}c}
+  \toprule
+  姓名 & 学号 & 负责内容 & 工作量占比\\
+  \midrule
+  秦鹤桐 & 24182623 & 任务一、任务二、报告统稿 & 40\%\\
+  朱宇辰 & 24182621 & 任务三、数据预处理 & 30\%\\
+  郝瀚东 & 24182622 & 任务四、拓展任务 & 30\%\\
+  \bottomrule
+\end{tabular}
+\end{table}
+
+表中工作量占比之和为 100\%。代码按任务分文件组织，环境配置与运行方法见代码仓库的 README。
+\end{document}
+
