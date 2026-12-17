@@ -1,6 +1,6 @@
 # 数据挖掘导论 2026 课程大作业
 
-**代码仓库**：`https://github.com/你的用户名/dm2026-course-project`（上传后替换为真实地址）
+**代码仓库**：https://github.com/Carrot2999/dm2026-course-project
 
 本仓库包含四个必做任务与拓展一的完整实现、实验脚本与课程报告。
 
